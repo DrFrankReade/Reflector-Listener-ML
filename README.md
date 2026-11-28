@@ -33,6 +33,8 @@ Transmission** for keyboard and Bluetooth PTT.
 
 ![Transmission settings with a simulated BLE device](docs/screenshots/transmission.png)
 
+![PTT shortcut recording prompt](docs/screenshots/shortcut-recording.png)
+
 ## Build
 
 Windows x64, Python 3.11:
