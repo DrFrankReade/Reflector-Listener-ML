@@ -7,6 +7,7 @@ import weakref
 
 from reflector_listener.protocols import parse_target
 from reflector_listener.session import ConnectionState
+from . import nihon_theme as nihon
 from .tooltip import ToolTip
 
 
@@ -43,6 +44,8 @@ class _FavoriteDialog(simpledialog.Dialog):
         super().__init__(parent, title)
 
     def body(self, master):
+        if ttk.Style(self).theme_use() == nihon.THEME:
+            nihon.use_native_caption(self)
         self.entries = {}
         for row, (label, value) in enumerate((
                 ("Name", self.favorite.name), ("Reflector", self.favorite.reflector),
@@ -70,14 +73,13 @@ class _FavoriteDialog(simpledialog.Dialog):
 
 
 class Favorites:
-    def __init__(self, app, menu_bar, connection, saved):
+    def __init__(self, app, connection, saved):
         self.app = weakref.proxy(app)
         self.items = []
         self.folders = set()
         self.manager = None
         self._load(saved)
-        self.menu = tk.Menu(menu_bar, tearoff=False)
-        menu_bar.add_cascade(label="Favorites", menu=self.menu)
+        self.menu = tk.Menu(app.root, tearoff=False)
         self.star = ttk.Button(connection, width=3, command=self.add_current)
         self.star.grid(row=1, column=1, padx=(0, 5), sticky="w")
         ToolTip(self.star, "Add or edit the current reflector and module in Favorites.")
@@ -194,6 +196,8 @@ class Favorites:
         self.manager = window = tk.Toplevel(self.app.root)
         window.title("Manage Favorites")
         window.transient(self.app.root)
+        if ttk.Style(window).theme_use() == nihon.THEME:
+            nihon.use_native_caption(window)
         body = ttk.Frame(window, padding=12)
         body.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(body, columns=("target",), selectmode="browse", height=13)

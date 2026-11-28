@@ -2,25 +2,33 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict
+from queue import Empty, SimpleQueue
 import re
+import threading
 import tkinter as tk
 from tkinter import font as tkfont, messagebox, ttk
 from typing import Callable
 
 from reflector_listener.location import grid_center
 from reflector_listener.preferences import Preferences
+from reflector_listener.bluetooth_ptt import PttDevice, discover_ptt_devices
+from reflector_listener.ptt_hotkey import DEFAULT_PTT_HOTKEY, PttShortcut
 from reflector_listener.audio_devices import enumerate_audio_devices
 from .tooltip import ToolTip
 from .avatars import AvatarPicker
-from .vu_meter import VuMeter
+from . import nihon_theme as nihon
+from .vu_meter import NihonAudioMeter
 
 
 class SettingsDialog(tk.Toplevel):
     def __init__(self, parent, preferences: Preferences, *, callsign: str, module: str,
                  debug: bool, connected: bool, on_save: Callable, open_logs: Callable,
                  clear_logs: Callable, on_audio_preview: Callable | None = None,
-                 get_microphone_level: Callable | None = None) -> None:
+                 get_microphone_level: Callable | None = None,
+                 on_shortcut_capture: Callable[[bool], None] | None = None,
+                 get_bluetooth_status: Callable[[], str] | None = None) -> None:
         super().__init__(parent)
         self.title("Settings")
         self.transient(parent)
@@ -30,6 +38,11 @@ class SettingsDialog(tk.Toplevel):
         self.on_save = on_save
         self._on_audio_preview = on_audio_preview or (lambda device, gain, enabled: None)
         self._get_microphone_level = get_microphone_level or (lambda: 0.0)
+        self._on_shortcut_capture = on_shortcut_capture or (lambda _active: None)
+        self._get_bluetooth_status = get_bluetooth_status or (lambda: "")
+        self._capture_window = None
+        self._bluetooth_scan = None
+        self._bluetooth_after = None
         self._preview_active = False
         self._preview_after = None
         self.vars = {key: (tk.BooleanVar(self, value=value) if isinstance(value, bool)
@@ -42,8 +55,9 @@ class SettingsDialog(tk.Toplevel):
         self._from_grid = False
         container = ttk.Frame(self, padding=18)
         container.pack(fill="both", expand=True)
-        ttk.Label(container, text="Settings", font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        ttk.Label(container, text="Preferences are saved on this computer.").pack(anchor="w", pady=(3, 14))
+        nihon.use_native_caption(self)
+        ttk.Label(container, text="SETTINGS", background=nihon.PANEL, font=nihon.KEY_FONT,
+                  anchor="center", padding=(8, 7)).pack(fill="x", pady=(0, 12))
         notebook = ttk.Notebook(container)
         self.notebook = notebook
         notebook.pack(fill="both", expand=True)
@@ -135,9 +149,168 @@ class SettingsDialog(tk.Toplevel):
 
     def _transmission(self):
         tab = self.sections["Transmission"]
-        for row, (label, key, default) in enumerate((("Voice suffix", "voice_suffix", "ID53"), ("Picture suffix", "picture_suffix", "SSTV"), ("Text suffix", "text_suffix", "TEXT"))):
-            self._entry(tab, row, label, key, f"Up to four letters or digits shown after your call sign as /ABCD. Default /{default}. Applies to the next transmission; blank sends no suffix.", width=6, maxlength=4)
-        self._check(tab, 3, "Picture transfer heartbeat beep", "picture_beep", "ON is the default official behavior. Sends Icom-compatible notification tones about once a second during picture transfers. Your choice is saved across restarts.")
+        ttk.Label(tab, text="Call sign suffixes").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        suffixes = ttk.Frame(tab)
+        suffixes.grid(row=0, column=1, sticky="w")
+        for column, (label, key, default) in enumerate((("Voice", "voice_suffix", "ID53"),
+                                                       ("Picture", "picture_suffix", "SSTV"),
+                                                       ("Text", "text_suffix", "TEXT"))):
+            ttk.Label(suffixes, text=label).grid(row=0, column=column, sticky="w")
+            self._control(suffixes, key, f"Up to four letters or digits after the call sign. Default /{default}. Blank sends no suffix.",
+                          width=6, maxlength=4).grid(row=1, column=column, padx=(0, 12))
+        self._check(tab, 1, "Picture transfer heartbeat beep", "picture_beep",
+                    "Send a notification tone about once a second during picture transfers.").grid_configure(pady=4)
+        self._ptt_shortcut_controls(tab)
+        self._bluetooth_controls(tab)
+
+    def _ptt_shortcut_controls(self, tab):
+        custom_shortcut = self.vars["ptt_hotkey"]
+        mode_value = "Default" if custom_shortcut.get() == DEFAULT_PTT_HOTKEY else "Custom"
+        self._ptt_mode = tk.StringVar(self, value=mode_value)
+        self._check(tab, 2, "Enable global PTT hotkey", "ptt_hotkey_enabled",
+                    "Hold the shortcut to transmit, even when Reflector Listener is in the background.").grid_configure(pady=(8, 3))
+        ttk.Label(tab, text="PTT shortcut").grid(row=3, column=0, sticky="w", pady=3)
+        row = ttk.Frame(tab)
+        row.grid(row=3, column=1, sticky="w", pady=3)
+        mode = ttk.Combobox(row, textvariable=self._ptt_mode, values=("Default", "Custom"), state="readonly", width=7)
+        mode.pack(side="left", padx=(0, 6))
+        shortcut = ttk.Entry(row, width=19, state="readonly")
+        shortcut.pack(side="left", padx=(0, 6))
+        record = ttk.Button(row, text="Record…", command=self._capture_shortcut)
+        record.pack(side="left")
+        ToolTip(mode, "Use the default PTT keys or record a custom shortcut.")
+        ToolTip(shortcut, "The selected keyboard shortcut. Choose Custom and Record to change it.")
+        ToolTip(record, "Pause PTT and record the keys you press.")
+        default = tk.StringVar(self, value=DEFAULT_PTT_HOTKEY)
+
+        def refresh(*_):
+            custom = self._ptt_mode.get() == "Custom"
+            shortcut.configure(textvariable=custom_shortcut if custom else default)
+            record.configure(state="normal" if custom else "disabled")
+
+        self._ptt_mode.trace_add("write", refresh)
+        refresh()
+
+    def _capture_shortcut(self):
+        if self._capture_window is not None:
+            return
+        self._on_shortcut_capture(True)
+        window = self._capture_window = tk.Toplevel(self)
+        window.title("Record PTT shortcut")
+        window.transient(self)
+        nihon.use_native_caption(window)
+        body = ttk.Frame(window, padding=18)
+        body.pack(fill="both", expand=True)
+        prompt = ttk.Label(body, text="Press a key combination or a function key.")
+        prompt.pack(anchor="w")
+        ttk.Label(body, text="PTT is paused while this window is open.").pack(anchor="w", pady=(5, 12))
+        ttk.Button(body, text="Cancel", command=window.destroy).pack(anchor="e")
+        pending = None
+
+        def press(event):
+            nonlocal pending
+            if event.keysym == "Escape":
+                window.destroy()
+            elif pending is None:
+                try:
+                    shortcut = PttShortcut.capture(event.keycode, ctrl=bool(event.state & 0x0004),
+                                                   shift=bool(event.state & 0x0001),
+                                                   alt=bool(event.state & 0x20008))
+                    if shortcut is not None:
+                        pending = (event.keycode, shortcut.label)
+                        prompt.configure(text=f"{shortcut.label} · release the key to finish.")
+                except ValueError as exc:
+                    prompt.configure(text=str(exc), wraplength=380)
+            return "break"
+
+        def release(event):
+            if pending is not None and event.keycode == pending[0]:
+                self.vars["ptt_hotkey"].set(pending[1])
+                window.destroy()
+            return "break"
+
+        def dismissed(event):
+            if event.widget is window:
+                self._capture_window = None
+                self._on_shortcut_capture(False)
+                if self.winfo_exists():
+                    self.grab_set()
+                    self.focus_set()
+
+        window.bind("<KeyPress>", press)
+        window.bind("<KeyRelease>", release)
+        window.bind("<Destroy>", dismissed, add="+")
+        window.grab_set()
+        window.after_idle(window.focus_force)
+
+    def _bluetooth_controls(self, tab):
+        self._check(tab, 4, "Enable Bluetooth PTT", "bluetooth_ptt_enabled",
+                    "Use the button on a compatible BLE device independently of the audio device.").grid_configure(pady=(8, 3))
+        ttk.Label(tab, text="Bluetooth device").grid(row=5, column=0, sticky="w")
+        row = ttk.Frame(tab)
+        row.grid(row=5, column=1, sticky="ew")
+        row.columnconfigure(0, weight=1)
+        self._bluetooth_combo = ttk.Combobox(row, state="readonly", width=23)
+        self._bluetooth_combo.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._bluetooth_scan_button = ttk.Button(row, text="Scan", command=self._scan_bluetooth)
+        self._bluetooth_scan_button.grid(row=0, column=1)
+        ToolTip(self._bluetooth_combo, "Choose the BLE button device, independently of your audio device.")
+        ToolTip(self._bluetooth_scan_button, "Find nearby devices advertising the supported BLE PTT service.")
+        self._bluetooth_choices = {}
+        self._bluetooth_combo.bind("<<ComboboxSelected>>", self._select_bluetooth)
+        self._update_bluetooth_choices(())
+        self._bluetooth_message = ttk.Label(tab, foreground=nihon.SECONDARY, wraplength=485)
+        self._bluetooth_message.grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self._bluetooth_scan_message = ""
+        self._poll_bluetooth()
+
+    def _update_bluetooth_choices(self, devices):
+        current = self.vars["bluetooth_ptt_address"].get()
+        options = {device.address: device for device in devices}
+        if current and current not in options:
+            options[current] = PttDevice(current, self.vars["bluetooth_ptt_name"].get() or "Saved BLE device")
+        self._bluetooth_choices = {f"{device.name} ({device.address})": device for device in options.values()}
+        self._bluetooth_combo.configure(values=tuple(self._bluetooth_choices))
+        self._bluetooth_combo.set(next((label for label, device in self._bluetooth_choices.items()
+                                        if device.address == current), ""))
+
+    def _select_bluetooth(self, _event):
+        device = self._bluetooth_choices.get(self._bluetooth_combo.get())
+        if device is not None:
+            self.vars["bluetooth_ptt_address"].set(device.address)
+            self.vars["bluetooth_ptt_name"].set(device.name)
+            self._bluetooth_scan_message = ""
+
+    def _scan_bluetooth(self):
+        result = self._bluetooth_scan = SimpleQueue()
+        self._bluetooth_scan_button.configure(state="disabled")
+        self._bluetooth_scan_message = "Scanning for compatible BLE devices…"
+
+        def scan():
+            try:
+                result.put(asyncio.run(discover_ptt_devices()))
+            except Exception as exc:
+                result.put(str(exc) or type(exc).__name__)
+
+        threading.Thread(target=scan, name="bluetooth-ptt-scan", daemon=True).start()
+
+    def _poll_bluetooth(self):
+        if self._bluetooth_scan is not None:
+            try:
+                result = self._bluetooth_scan.get_nowait()
+            except Empty:
+                pass
+            else:
+                self._bluetooth_scan = None
+                self._bluetooth_scan_button.configure(state="normal")
+                if isinstance(result, str):
+                    self._bluetooth_scan_message = result
+                else:
+                    self._update_bluetooth_choices(result)
+                    self._bluetooth_scan_message = ("Select your BLE PTT device." if result
+                                                    else "No compatible BLE devices found.")
+        self._bluetooth_message.configure(text=self._bluetooth_scan_message or self._get_bluetooth_status())
+        self._bluetooth_after = self.after(300, self._poll_bluetooth)
 
     def _audio(self):
         tab = self.sections["Audio"]
@@ -153,9 +326,9 @@ class SettingsDialog(tk.Toplevel):
         self.transmit_gain_label = ttk.Label(gain_row, width=5, anchor="e")
         self.transmit_gain_label.grid(row=0, column=1, padx=(6, 0))
         ToolTip(self.transmit_gain_scale, "Adjust microphone level before transmission. The meter previews this gain without transmitting.")
-        self.microphone_meter = VuMeter(tab)
+        self.microphone_meter = NihonAudioMeter(tab)
         self.microphone_meter.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        ToolTip(self.microphone_meter, "Live microphone level after gain. Green is normal; yellow and red indicate high levels.")
+        ToolTip(self.microphone_meter, "Live microphone level after gain. Blue is normal; yellow and red indicate high levels.")
         self.receive_device_combo = self._device_selector(tab, 3, "Receive on", "receive_device", "output")
         self._check(tab, 4, "Packet Loss Concealment", "packet_loss_concealment",
                     "ON by default. Conceal short missing-packet gaps using the decoder's bounded repeat/mute policy. FEC stays enabled in either setting.")
@@ -232,6 +405,11 @@ class SettingsDialog(tk.Toplevel):
         self._preview_after = self.after(50, self._poll_microphone)
 
     def destroy(self):
+        if self._capture_window is not None:
+            self._capture_window.destroy()
+        if self._bluetooth_after is not None:
+            self.after_cancel(self._bluetooth_after)
+            self._bluetooth_after = None
         if self._preview_after is not None:
             self.after_cancel(self._preview_after)
             self._preview_after = None
@@ -295,6 +473,10 @@ class SettingsDialog(tk.Toplevel):
             if not re.fullmatch(r"[A-Z]", self.vars["module"].get()):
                 raise ValueError("Station module must be A–Z.")
             values = {key: self.vars[key].get() for key in Preferences.__dataclass_fields__}
+            if self._ptt_mode.get() == "Default":
+                values["ptt_hotkey"] = DEFAULT_PTT_HOTKEY
+            if values["bluetooth_ptt_enabled"] and not values["bluetooth_ptt_address"]:
+                raise ValueError("Scan for and select a Bluetooth PTT device before enabling it.")
             for key in ("max_debug_mb", "max_stream_mb", "message_history_limit"):
                 values[key] = int(values[key])
             if values["send_dprs"] and not callsign:

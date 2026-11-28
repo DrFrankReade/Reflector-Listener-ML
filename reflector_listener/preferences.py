@@ -8,6 +8,7 @@ import math
 from typing import Any, Mapping
 
 from .location import coordinates, grid_center
+from .ptt_hotkey import DEFAULT_PTT_HOTKEY, PttShortcut
 from .stations import ANIMALS, COLORS, DEFAULT_AVATAR, AvatarAssignment
 
 
@@ -36,12 +37,18 @@ class Preferences:
     message_history_limit: int = 100
     max_debug_mb: int = 100
     max_stream_mb: int = 100
+    ptt_hotkey_enabled: bool = False
+    ptt_hotkey: str = DEFAULT_PTT_HOTKEY
+    bluetooth_ptt_enabled: bool = False
+    bluetooth_ptt_address: str = ""
+    bluetooth_ptt_name: str = ""
 
     def __post_init__(self) -> None:
         self._validate_display_settings()
         self._normalize_suffixes()
         self._validate_limits_and_flags()
         self._normalize_location()
+        object.__setattr__(self, "ptt_hotkey", PttShortcut.parse(self.ptt_hotkey).label)
 
     def _validate_display_settings(self) -> None:
         """Validate the station identity and message presentation choices."""
@@ -69,13 +76,18 @@ class Preferences:
             if type(value) is not int or not 1 <= value <= 100000:
                 raise ValueError("Log size must be a whole number from 1 to 100000 MB.")
         for key in ("send_dprs", "picture_beep", "stream_logging", "incoming_avatars",
-                    "ml_enhanced_decoder", "packet_loss_concealment", "clear_messages_on_reflector_change"):
+                    "ml_enhanced_decoder", "packet_loss_concealment", "clear_messages_on_reflector_change",
+                    "ptt_hotkey_enabled", "bluetooth_ptt_enabled"):
             if type(getattr(self, key)) is not bool:
                 raise ValueError(f"{key} must be on or off.")
         for key in ("transmit_device", "receive_device"):
             value = getattr(self, key)
             if not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
                 raise ValueError("Choose a valid audio device.")
+        for key in ("bluetooth_ptt_address", "bluetooth_ptt_name"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or len(value) > 512 or not all(char.isprintable() for char in value):
+                raise ValueError("Choose a valid Bluetooth PTT device.")
         if (type(self.transmit_gain) not in (int, float) or not math.isfinite(self.transmit_gain)
                 or not 0 <= self.transmit_gain <= 6):
             raise ValueError("Microphone gain must be between 0 and 6.")

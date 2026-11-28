@@ -6,19 +6,21 @@ from typing import Callable
 
 class SeekBar(tk.Canvas):
     def __init__(self, parent, *, on_preview: Callable[[float], None],
-                 on_seek: Callable[[float], None], background: str) -> None:
+                 on_seek: Callable[[float], None], background: str, accent: str = "#3fbfa7",
+                 disabled: str = "#adb6b8", track: str = "#d8d8d8") -> None:
         super().__init__(parent, width=220, height=32, background=background,
                          borderwidth=0, highlightthickness=1,
-                         highlightbackground=background, highlightcolor="#3fbfa7",
+                         highlightbackground=background, highlightcolor=accent,
                          takefocus=True, cursor="hand2")
         self._on_preview, self._on_seek = on_preview, on_seek
+        self._accent, self._disabled_color = accent, disabled
         self._value = 0.0
         self._duration = 1.0
         self._enabled = True
         self.dragging = False
-        self._track = self.create_line(0, 0, 0, 0, fill="#d8d8d8", width=4, capstyle="round")
-        self._progress = self.create_line(0, 0, 0, 0, fill="#3fbfa7", width=4, capstyle="round")
-        self._thumb = self.create_oval(0, 0, 0, 0, fill="#3fbfa7", outline="")
+        self._track = self.create_line(0, 0, 0, 0, fill=track, width=4, capstyle="round")
+        self._progress = self.create_line(0, 0, 0, 0, fill=accent, width=4, capstyle="round")
+        self._thumb = self.create_oval(0, 0, 0, 0, fill=accent, outline="")
         self.bind("<Configure>", self._draw)
         self.bind("<ButtonPress-1>", self._press)
         self.bind("<B1-Motion>", self._motion)
@@ -52,7 +54,7 @@ class SeekBar(tk.Canvas):
         left, right = 10, max(11, self.winfo_width() - 10)
         middle = self.winfo_height() / 2
         head = left + (right - left) * self._value / self._duration
-        color = "#3fbfa7" if self._enabled else "#adb6b8"
+        color = self._accent if self._enabled else self._disabled_color
         self.coords(self._track, left, middle, right, middle)
         self.coords(self._progress, left, middle, head, middle)
         self.itemconfigure(self._progress, fill=color, state="normal" if head > left else "hidden")

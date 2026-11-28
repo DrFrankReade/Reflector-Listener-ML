@@ -138,9 +138,11 @@ class EventHandlersMixin:
 
         message = getattr(self, "_active_voice_bubble", None)
         if message:
+            theme = self._active_voice_theme(outgoing=False)
             self._render_voice_message(
                 message, self._received_voice_text(message, callsign, stamp, frames, "RX Voice"), frames,
-                background="#ffdddd", border="#ef9a9a",
+                background=theme.background, border=theme.border,
+                foreground=theme.muted,
             )
 
 
@@ -153,9 +155,11 @@ class EventHandlersMixin:
 
         message = getattr(self, "_active_voice_bubble", None)
         if message:
+            theme = self._get_bubble_theme(checksum_ok=True, is_voice=False, outgoing=False)
             self._render_voice_message(
                 message, self._received_voice_text(message, callsign, stamp, frames, "Voice"), frames,
-                background="#fffdf9", border="#d7cec3", foreground="#000000",
+                background=theme.background, border=theme.border,
+                foreground=theme.muted,
             )
             self._active_voice_bubble = None
             self._active_voice_segment = None
@@ -446,9 +450,11 @@ class EventHandlersMixin:
         message = getattr(self, "_active_tx_voice_bubble", None)
         if message:
             frames = int(event.fields.get("frames", self._current_tx_frames))
+            theme = self._get_bubble_theme(checksum_ok=True, is_voice=False, outgoing=True)
             self._render_voice_message(
                 message, f"You to CQCQCQ \u2022 {stamp} \u2022 Voice {timecode(frames * 0.02)}", frames,
-                background="#0c6f68", border="#0c6f68", foreground="#ffffff",
+                background=theme.background, border=theme.border,
+                foreground=theme.muted,
             )
             self._active_tx_voice_bubble = None
 
@@ -562,6 +568,7 @@ class EventHandlersMixin:
         try:
             drain_events(self._events, self._dispatch_event, self._report_event_error)
             self._update_transmit_controls()
+            self._poll_ptt_inputs()
         finally:
             if not self._closing:
                 self.root.after(50, self._drain_events)

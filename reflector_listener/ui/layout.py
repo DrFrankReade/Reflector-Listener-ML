@@ -5,160 +5,73 @@ from __future__ import annotations
 import time
 from typing import Any
 import tkinter as tk
-from tkinter import scrolledtext, ttk
+from tkinter import ttk
 from reflector_listener.session import ConnectionState
 from reflector_listener.rsms1 import CROP_OPTIONS, PICTURE_QUALITY_OPTIONS, PICTURE_SIZE_OPTIONS
 from .tooltip import ToolTip
-from .assets import get_add_photo_icon
 from .timeline import MessageTimeline
-from .vu_meter import VuMeter
-from .favorites import Favorites
+from . import nihon_theme as nihon
 
 
 class LayoutMixin:
     """UI concern shared by ListenerApp; all methods run on the Tk thread."""
 
-    def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=14)
-        outer.grid(row=0, column=0, sticky="nsew")
-        self.root.rowconfigure(0, weight=1)
-        self.root.columnconfigure(0, weight=1)
-        outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(2, weight=1)
-
-        connection = ttk.LabelFrame(outer, text="Connection", padding=12)
-        connection.grid(row=0, column=0, sticky="ew")
-        connection.columnconfigure(5, weight=1)
-
-        ttk.Label(connection, text="Reflector").grid(row=0, column=2, sticky="w")
+    def _build_link_fields(self, connection: ttk.Frame) -> None:
+        ttk.Label(connection, text="REFLECTOR").grid(row=0, column=2, sticky="w")
         self.reflector_combo = ttk.Combobox(
-            connection,
-            width=12,
-            textvariable=self.reflector_var,
-            values=self._reflector_names,
+            connection, width=12, textvariable=self.reflector_var, values=self._reflector_names,
         )
         self.reflector_combo.grid(row=1, column=2, padx=(0, 12), sticky="ew")
         self.reflector_combo.bind("<<ComboboxSelected>>", self._on_reflector_selected)
         self.reflector_combo.bind("<FocusOut>", self._on_reflector_focus_out)
 
-        ttk.Label(connection, text="Reflector module").grid(row=0, column=3, sticky="w", padx=(0, 12))
+        ttk.Label(connection, text="MODULE").grid(
+            row=0, column=3, sticky="w", padx=(0, 12))
         self.module_combo = ttk.Combobox(
-            connection,
-            width=5,
-            state="readonly",
-            textvariable=self.module_var,
-            values=tuple(chr(value) for value in range(ord("A"), ord("Z") + 1)),
+            connection, width=5, state="readonly", textvariable=self.module_var,
+            values=tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
         )
         self.module_combo.grid(row=1, column=3, padx=(0, 12), sticky="ew")
         self.module_combo.bind("<<ComboboxSelected>>", self._refresh_endpoint_label)
 
-        ttk.Label(connection, text="Host / IPv4").grid(row=0, column=4, sticky="w")
+        ttk.Label(connection, text="HOST / IPv4").grid(row=0, column=4, sticky="w")
         self.host_entry = ttk.Entry(connection, textvariable=self.host_var, width=16)
         self.host_entry.grid(row=1, column=4, padx=(0, 12), sticky="w")
 
-        button_box = ttk.Frame(connection)
-        button_box.grid(row=1, column=6, sticky="e", padx=(12, 0))
-        self.connect_button = ttk.Button(
-            button_box, text="Connect", command=self._connect
-        )
-        self.connect_button.grid(row=0, column=0, padx=(0, 6))
-        self.disconnect_button = ttk.Button(
-            button_box, text="Disconnect", command=self._disconnect, state="disabled"
-        )
-        self.disconnect_button.grid(row=0, column=1)
-
-        self.status_banner = tk.Label(
-            connection,
-            text="Not linked",
-            font=("Segoe UI", 10, "bold"),
-            foreground="#000000",
-            background="#e0e0e0",
-            relief="solid",
-            borderwidth=1,
-            anchor="w",
-            padx=10,
-            pady=4,
-            width=24,
-        )
-        self.status_banner.grid(row=1, column=5, sticky="ew")
-        # Keep the full last-call summary readable at the minimum window width.
-        self.status_banner.bind("<Configure>", lambda event: self.status_banner.configure(
-            wraplength=max(80, event.width - 22)))
-
-        controls_bar = ttk.Frame(outer, padding=(2, 8, 2, 8))
-        controls_bar.grid(row=1, column=0, sticky="ew")
-        controls_bar.columnconfigure(3, weight=1)
-
-        ttk.Label(controls_bar, text="Audio Gain").grid(
-            row=0, column=0, padx=(0, 5), sticky="w"
-        )
-        self.gain_scale = ttk.Scale(
-            controls_bar,
-            from_=0.0,
-            to=6.0,
-            variable=self.gain_var,
-            command=self._on_gain,
-            length=150,
-        )
-        self.gain_scale.grid(row=0, column=1, sticky="w")
-        self.gain_label = ttk.Label(controls_bar, width=4, anchor="e")
-        self.gain_label.grid(row=0, column=2, padx=(5, 12), sticky="w")
-        self.output_meter = VuMeter(controls_bar)
-        self.output_meter.grid(row=0, column=3, sticky="ew", padx=(0, 12))
-        ToolTip(self.output_meter, "Live received or replay audio level. During PTT, shows your microphone level.")
-
-        ptt_style = ttk.Style()
-        ptt_style.configure(
-            "BigPTT.TButton",
-            font=("Segoe UI", 11, "bold"),
-            padding=(14, 9),
-        )
-        self.ptt_button = ttk.Button(
-            controls_bar,
-            text="Hold to Talk (PTT)",
-            style="BigPTT.TButton",
-            state="disabled",
-            width=30,
-        )
-        self.ptt_button.grid(row=0, column=4, sticky="e")
+    def _bind_ptt(self) -> None:
         self.ptt_button.bind("<ButtonPress-1>", self._ptt_press)
         self.ptt_button.bind("<ButtonRelease-1>", self._ptt_release)
         self.root.bind_all("<ButtonRelease-1>", self._ptt_release, add="+")
-        self._update_gain_label()
 
-        notebook = ttk.Notebook(outer)
-        notebook.grid(row=2, column=0, sticky="nsew")
-        messages_tab = tk.Frame(notebook, background="#f3eee6")
+    def _build_activity_tabs(self, outer: ttk.Frame, *, row: int) -> None:
+        notebook = ttk.Notebook(outer, style="Nihon.TNotebook")
+        notebook.grid(row=row, column=0, sticky="nsew")
+        notebook.enable_traversal()
+        messages_tab = tk.Frame(notebook, background=nihon.CANVAS)
         log_frame = ttk.Frame(notebook, padding=8)
-        notebook.add(messages_tab, text=" Messages ")
-        notebook.add(log_frame, text=" Advanced Stream Info ")
+        notebook.add(messages_tab, text="MESSAGES")
+        notebook.add(log_frame, text="STREAM INFO")
         self._build_messages_tab(messages_tab)
 
         log_frame.rowconfigure(0, weight=1)
         log_frame.columnconfigure(0, weight=1)
-        self.log = scrolledtext.ScrolledText(
-            log_frame,
-            wrap="word",
-            state="disabled",
-            height=18,
-            font=("Consolas", 10),
+        self.log = tk.Text(
+            log_frame, wrap="word", state="disabled", height=18, font=("Consolas", 10),
+            background=nihon.CANVAS, foreground=nihon.TEXT, relief="flat",
+            borderwidth=0, padx=12, pady=8,
         )
         self.log.grid(row=0, column=0, sticky="nsew")
-        self.log.tag_configure("stream_start", foreground="#086a22")
-        self.log.tag_configure("stream_recovery", foreground="#8a5300")
-        self.log.tag_configure("error", foreground="#a31515")
-        self.log.tag_configure("warning", foreground="#8a5300")
-        self.log.tag_configure("state", foreground="#174a8b")
-        self.log.tag_configure("decoder", foreground="#5b3f8c")
-        self.log.tag_configure("network", foreground="#555555")
+        scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.log.configure(yscrollcommand=scrollbar.set)
+        for tag, color in (
+            ("stream_start", nihon.RX), ("stream_recovery", nihon.AMBER), ("error", nihon.TX_TEXT),
+            ("warning", nihon.AMBER), ("state", nihon.ACCENT), ("decoder", "#c9b8f9"),
+            ("network", nihon.SECONDARY),
+        ):
+            self.log.tag_configure(tag, foreground=color)
 
-        menu_bar = tk.Menu(self.root)
-        application_menu = tk.Menu(menu_bar, tearoff=False)
-        application_menu.add_command(label="Settings", command=self._open_settings)
-        menu_bar.add_cascade(label="File", menu=application_menu)
-        self.favorites = Favorites(self, menu_bar, connection, self._settings.get("favorites"))
-        self.root.configure(menu=menu_bar)
-        self.root.bind("<Control-comma>", lambda _e: self._open_settings())
+    def _add_control_tips(self) -> None:
         ToolTip(self.reflector_combo, "Choose or enter the reflector to connect to.")
         ToolTip(self.module_combo, "Choose the module on the selected reflector.")
         ToolTip(self.host_entry, "Reflector hostname or IPv4 address; filled from the directory when available.")
@@ -172,13 +85,16 @@ class LayoutMixin:
         parent.rowconfigure(0, weight=1)
         parent.columnconfigure(0, weight=1)
 
-        timeline = tk.Frame(parent, background="#f3eee6")
+        canvas_color = nihon.CANVAS
+        composer_color = nihon.SURFACE
+        border_color = nihon.DIVIDER
+        timeline = tk.Frame(parent, background=canvas_color)
         timeline.grid(row=0, column=0, sticky="nsew")
         timeline.rowconfigure(0, weight=1)
         timeline.columnconfigure(0, weight=1)
         self.chat_canvas = MessageTimeline(
             timeline,
-            background="#f3eee6",
+            background=canvas_color,
             highlightthickness=0,
             borderwidth=0,
         )
@@ -199,32 +115,33 @@ class LayoutMixin:
             lambda _e: self.chat_canvas.unbind_all("<MouseWheel>"),
         )
 
-        welcome = tk.Frame(self.chat_body, background="#f3eee6", padx=24, pady=28)
-        self.chat_canvas.add_row(welcome)
+        welcome = tk.Frame(self.chat_body, background=canvas_color, padx=24, pady=28)
+        self._empty_timeline_row = welcome
+        welcome.place(x=0, y=0)
         welcome.bind("<MouseWheel>", self._on_chat_mousewheel)
         w_title = tk.Label(
             welcome,
-            text="REFLECTOR MESSAGES",
-            background="#f3eee6",
-            foreground="#9a4d2e",
-            font=("Bahnschrift SemiBold", 10),
+            text="NO MESSAGES YET",
+            background=canvas_color,
+            foreground=nihon.TEXT,
+            font=nihon.KEY_FONT,
         )
-        w_title.pack()
+        w_title.pack(anchor="w")
         w_title.bind("<MouseWheel>", self._on_chat_mousewheel)
         w_sub = tk.Label(
             welcome,
-            text="Text and pictures appear here as RS-MS1 data arrives.",
-            background="#f3eee6",
-            foreground="#5d5a55",
+            text="Voice, text, and pictures appear here as they arrive.",
+            background=canvas_color,
+            foreground=nihon.SECONDARY,
             font=("Segoe UI", 10),
         )
-        w_sub.pack(pady=(4, 0))
+        w_sub.pack(pady=(4, 0), anchor="w")
         w_sub.bind("<MouseWheel>", self._on_chat_mousewheel)
 
         composer = tk.Frame(
             parent,
-            background="#fffdf9",
-            highlightbackground="#d5ccc0",
+            background=composer_color,
+            highlightbackground=border_color,
             highlightthickness=1,
             padx=12,
             pady=10,
@@ -233,21 +150,10 @@ class LayoutMixin:
         composer.columnconfigure(0, weight=1)
 
         # Collapsible picture controls section (Req 14)
-        self.picture_section_frame = tk.Frame(composer, background="#fffdf9")
+        self.picture_section_frame = tk.Frame(composer, background=composer_color)
         self.picture_section_frame.grid(row=0, column=0, sticky="ew")
         self.picture_section_frame.columnconfigure(7, weight=1)
 
-        tk.Label(
-            self.picture_section_frame,
-            text="TO",
-            background="#fffdf9",
-            foreground="#726c64",
-            font=("Bahnschrift SemiBold", 9),
-        ).grid(row=0, column=0, padx=(0, 5), sticky="w")
-        self.chat_destination_entry = ttk.Entry(
-            self.picture_section_frame, width=10, textvariable=self.chat_destination_var
-        )
-        self.chat_destination_entry.grid(row=0, column=1, padx=(0, 12), sticky="w")
         ttk.Label(self.picture_section_frame, text="Size").grid(row=0, column=2, padx=(0, 4))
         self.picture_size_combo = ttk.Combobox(
             self.picture_section_frame,
@@ -290,7 +196,7 @@ class LayoutMixin:
         ):
             combo.bind("<<ComboboxSelected>>", self._refresh_picture_preview)
 
-        picture_row = tk.Frame(self.picture_section_frame, background="#fffdf9")
+        picture_row = tk.Frame(self.picture_section_frame, background=composer_color)
         picture_row.grid(row=1, column=0, columnspan=10, pady=(9, 7), sticky="ew")
         picture_row.columnconfigure(1, weight=1)
         self.choose_picture_button = ttk.Button(
@@ -300,15 +206,15 @@ class LayoutMixin:
         tk.Label(
             picture_row,
             textvariable=self.picture_path_var,
-            background="#fffdf9",
-            foreground="#6d675f",
+            background=composer_color,
+            foreground=nihon.SECONDARY,
             anchor="w",
         ).grid(row=0, column=1, padx=(0, 10), sticky="w")
 
         self.picture_preview_frame = tk.Frame(
             self.picture_section_frame,
-            background="#f3eee6",
-            highlightbackground="#d5ccc0",
+            background=canvas_color,
+            highlightbackground=border_color,
             highlightthickness=1,
             padx=8,
             pady=8,
@@ -319,15 +225,15 @@ class LayoutMixin:
         self.picture_preview_frame.columnconfigure(1, weight=1)
         self.picture_preview_label = tk.Label(
             self.picture_preview_frame,
-            background="#f3eee6",
+            background=canvas_color,
             borderwidth=0,
         )
         self.picture_preview_label.grid(row=0, column=0, padx=(0, 10))
         self.picture_preview_details = tk.Label(
             self.picture_preview_frame,
             text="",
-            background="#f3eee6",
-            foreground="#5f5951",
+            background=canvas_color,
+            foreground=nihon.SECONDARY,
             justify="left",
             anchor="w",
             font=("Segoe UI", 9),
@@ -339,24 +245,12 @@ class LayoutMixin:
         self.picture_section_frame.grid_remove()
 
         # Modern message row with Add Photo toggle, entry with context menu, counter, and Send/Cancel
-        message_row = tk.Frame(composer, background="#fffdf9")
+        message_row = tk.Frame(composer, background=composer_color)
         message_row.grid(row=1, column=0, pady=(4, 0), sticky="ew")
-        message_row.columnconfigure(1, weight=1)
-
-        self._add_photo_icon = get_add_photo_icon(20)
-        self.add_photo_btn = tk.Button(
-            message_row,
-            image=self._add_photo_icon,
-            width=32,
-            height=26,
-            relief="groove",
-            background="#f5f5f5",
-            activebackground="#e0f2f1",
-            cursor="hand2",
-            command=self._toggle_picture_controls,
-        )
-        self.add_photo_btn.grid(row=0, column=0, padx=(0, 6))
-        self.mountain_btn = self.add_photo_btn  # backward compatibility alias
+        message_row.columnconfigure(3, weight=1)
+        self._build_message_destination(message_row, 0, composer_color)
+        self.add_photo_btn = ttk.Button(message_row, text="PICTURE", command=self._toggle_picture_controls)
+        self.add_photo_btn.grid(row=0, column=2, padx=(0, 6))
         ToolTip(self.add_photo_btn, "Attach picture / Photo controls")
 
         self.message_entry = ttk.Entry(
@@ -364,7 +258,7 @@ class LayoutMixin:
             textvariable=self.message_var,
             font=("Segoe UI Emoji", 11),
         )
-        self.message_entry.grid(row=0, column=1, padx=(0, 6), sticky="ew")
+        self.message_entry.grid(row=0, column=3, padx=(0, 6), sticky="ew")
         self.message_entry.bind("<Return>", self._send_from_key)
 
         entry_menu = tk.Menu(self.root, tearoff=0)
@@ -393,36 +287,35 @@ class LayoutMixin:
         self.char_counter_label = tk.Label(
             message_row,
             text="0/128",
-            font=("Segoe UI", 9),
-            foreground="#756f67",
-            background="#fffdf9",
+            font=nihon.MONO,
+            foreground=nihon.SECONDARY,
+            background=composer_color,
             width=6,
             anchor="e",
         )
-        self.char_counter_label.grid(row=0, column=2, padx=(0, 8))
+        self.char_counter_label.grid(row=0, column=4, padx=(0, 8))
 
         self.send_button = ttk.Button(
             message_row,
-            text="Send",
+            text="SEND", style="Nihon.Send.TButton", width=8,
             command=self._on_send,
             state="disabled",
         )
-        self.send_button.grid(row=0, column=3)
+        self.send_button.grid(row=0, column=5)
 
-        self.cancel_button = tk.Button(
-            message_row,
-            text="Cancel",
-            command=self._cancel_send,
-            bg="#ffcdd2",
-            fg="#b71c1c",
-            activebackground="#ef9a9a",
-            activeforeground="#b71c1c",
-            relief="groove",
-            font=("Segoe UI", 9, "bold"),
-            cursor="hand2",
-        )
-        self.cancel_button.grid(row=0, column=3)
+        self.cancel_button = ttk.Button(message_row, text="CANCEL", width=8, command=self._cancel_send)
+        self.cancel_button.grid(row=0, column=5)
         self.cancel_button.grid_remove()
+
+    def _build_message_destination(self, parent: tk.Frame, column: int, background: str) -> None:
+        tk.Label(parent, text="TO", background=background,
+                 foreground=nihon.SECONDARY,
+                 font=nihon.SMALL_FONT).grid(
+                     row=0, column=column, padx=(0, 5), sticky="w")
+        self.chat_destination_entry = ttk.Entry(parent, width=10, textvariable=self.chat_destination_var)
+        self.chat_destination_entry.grid(row=0, column=column + 1, padx=(0, 12), sticky="w")
+        self.chat_destination_entry.configure(font=nihon.MONO)
+        ToolTip(self.chat_destination_entry, "Destination call sign for text and pictures.")
 
 
     def _update_gain_label(self) -> None:
@@ -443,16 +336,11 @@ class LayoutMixin:
 
     def _toggle_picture_controls(self) -> None:
         self._picture_controls_visible = not self._picture_controls_visible
-        btn = getattr(self, "add_photo_btn", getattr(self, "mountain_btn", None))
         if self._picture_controls_visible:
             self.picture_section_frame.grid()
-            if btn is not None:
-                btn.configure(relief="sunken", background="#d0e8e6")
         else:
             self.picture_section_frame.grid_remove()
-            if btn is not None:
-                btn.configure(relief="groove", background="#f5f5f5")
-
+        self.add_photo_btn.configure(style="Nihon.Active.TButton" if self._picture_controls_visible else "TButton")
 
     def _set_rxtx_listening(self, last_call: str | None = None, mode: str | None = None,
                             details: str | None = None, when: str | None = None) -> None:
@@ -475,29 +363,6 @@ class LayoutMixin:
         if state is not ConnectionState.LINKED:
             self._status_activity = "Listening"
         self._render_status()
-
-    def _render_status(self) -> None:
-        if not hasattr(self, "status_banner"):
-            return
-        state = getattr(self, "_status_connection_state", ConnectionState.DISCONNECTED)
-        ref = self.reflector_var.get().strip().upper()
-        mod = self.module_var.get().strip().upper()
-        background = "#e0e0e0"
-        if state is ConnectionState.LINKED:
-            text = f"Linked {ref}{mod} - {getattr(self, '_status_activity', 'Listening')}"
-            if getattr(self, "_last_call_summary", None):
-                text += f" - {self._last_call_summary}"
-            background = "#c8e6c9"
-        elif state is ConnectionState.CONNECTING:
-            text = f"Connecting {ref}{mod}..."
-        elif state in (ConnectionState.DISCONNECTED, ConnectionState.STOPPING):
-            text = "Not linked"
-        elif state is ConnectionState.ERROR:
-            text = f"Error: {getattr(self, '_status_message', '') or state.value}"
-            background = "#ffcdd2"
-        else:
-            text = getattr(self, "_status_message", "") or state.value
-        self.status_banner.configure(text=text, background=background, foreground="#000000")
 
     def _set_status_error(self, message: str) -> None:
         self._update_status_banner(ConnectionState.ERROR, message)

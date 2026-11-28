@@ -2,12 +2,17 @@
 import math
 import tkinter as tk
 
+from . import nihon_theme as nihon
 
-class VuMeter(tk.Canvas):
-    def __init__(self, parent, **kwargs):
-        super().__init__(parent, height=28, width=200, background="#292d30",
-                         highlightthickness=1, highlightbackground="#585e62", **kwargs)
+
+class NihonAudioMeter(tk.Canvas):
+    """Segmented −60 to 0 dBFS readout for the existing normalized audio level."""
+
+    def __init__(self, parent):
+        super().__init__(parent, height=36, width=200, background=nihon.CANVAS,
+                         highlightthickness=1, highlightbackground=nihon.DIVIDER)
         self.level = 0.0
+        self._last_draw = None
         self.bind("<Configure>", lambda _event: self._draw())
 
     def set_level(self, level: float) -> None:
@@ -23,16 +28,27 @@ class VuMeter(tk.Canvas):
         return max(0.0, min(1.0, (20 * math.log10(max(level, 1e-9)) + 60) / 60))
 
     def _draw(self):
-        self.delete("bar")
         width, height = self.winfo_width(), self.winfo_height()
-        count = max(1, min(72, (width - 8) // 6))
-        step = max(1.0, (width - 8) / count)
+        left, right = 18, width - 15
+        if right <= left or height < 25:
+            return
+        count = max(1, min(112, (right - left) // 5))
         lit = round(self.fraction(self.level) * count)
+        if (width, height, lit) == self._last_draw:
+            return
+        self._last_draw = (width, height, lit)
+        self.delete("bar")
+
+        step = (right - left) / count
         for index in range(count):
-            position = (index + 1) / count
-            bright, dim = (("#e6453d", "#542823") if position > .95 else
-                           ("#e6cb32", "#514b22") if position > .8 else
-                           ("#39ce49", "#24482b"))
-            x = 4 + index * step
-            self.create_rectangle(x, 4, x + max(1, step - 2), max(5, height - 4),
-                                  fill=bright if index < lit else dim, outline="", tags="bar")
+            x = left + index * step
+            db = -60 + 60 * (index + 1) / count
+            color = nihon.TX if db >= -3 else nihon.AMBER if db >= -12 else nihon.ACCENT
+            self.create_rectangle(x, 6, x + max(1, step - 2), height - 18,
+                                  fill=color if index < lit else nihon.PANEL, outline="", tags="bar")
+
+        for db in range(-60, 1, 12):
+            x = left + (right - left) * (db + 60) / 60
+            self.create_line(x, height - 17, x, height - 14, fill=nihon.BORDER, tags="bar")
+            self.create_text(x, height - 8, text=str(db), font=("Consolas", 8),
+                             fill=nihon.SECONDARY, tags="bar")

@@ -1,4 +1,4 @@
-"""Dependency validation and automatic satisfaction for Reflector Messenger."""
+"""Dependency validation and automatic satisfaction for Reflector Listener."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ class Dependency(NamedTuple):
     description: str
 
 
-# Core required dependencies for Reflector Messenger
+# Core required dependencies for Reflector Listener
 DEFAULT_DEPENDENCIES: list[Dependency] = [
     Dependency(
         name="Pillow",
@@ -151,16 +151,16 @@ def _ensure_dependencies_gui(
 def _confirm_gui_installation(root: Any, messagebox: Any, missing: Sequence[Dependency]) -> bool:
     items_text = "\n".join(f"  • {dep.name} ({dep.description})" for dep in missing)
     prompt_text = (
-        "Reflector Messenger requires additional component(s) to run:\n\n"
+        "Reflector Listener requires additional component(s) to run:\n\n"
         f"{items_text}\n\n"
         "Would you like to download and install them now automatically?"
     )
     if messagebox.askyesno(
-        "Reflector Messenger - Missing Components", prompt_text, parent=root
+        "Reflector Listener - Missing Components", prompt_text, parent=root
     ):
         return True
     messagebox.showinfo(
-        "Reflector Messenger",
+        "Reflector Listener",
         "The application cannot start without the required components.\n\n"
         "To install them manually, run:\n"
         "python -m pip install -r requirements.txt",
@@ -279,7 +279,7 @@ def _ensure_dependencies_cli(
 ) -> bool:
     """Offer a terminal installation and report the verified outcome."""
     print("=======================================================")
-    print("Reflector Messenger - Missing Dependencies")
+    print("Reflector Listener - Missing Dependencies")
     print("=======================================================")
     for dep in missing:
         print(f"  - {dep.name}: {dep.description}")

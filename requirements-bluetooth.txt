@@ -1,0 +1,2 @@
+# Optional BLE push-to-talk controls for Reflector Listener.
+bleak>=0.22,<4

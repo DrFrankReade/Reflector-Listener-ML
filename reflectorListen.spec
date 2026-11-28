@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 from pathlib import Path
+from importlib.util import find_spec
+from PyInstaller.utils.hooks import collect_submodules
 
 ml_runtime = Path(SPECPATH) / 'native' / 'ml_decoder'
 ml_binaries = [(str(path), 'native/ml_decoder') for path in ml_runtime.glob('*.dll')]
@@ -9,6 +11,7 @@ ml_data = [(str(path), 'native/ml_decoder') for path in ml_runtime.iterdir()
 # The qualified model verifies the exact runtime source inventory at startup.
 ml_sources = [(str(path), 'reflector_listener/_ml')
               for path in (Path(SPECPATH) / 'reflector_listener' / '_ml').glob('*.py')]
+bluetooth_modules = collect_submodules('bleak.backends.winrt') if find_spec('bleak') else []
 
 a = Analysis(
     ['app.py'],
@@ -16,7 +19,7 @@ a = Analysis(
     binaries=[('native/bin/mbe-neo.dll', 'native/bin'), *ml_binaries],
     datas=[('assets', 'assets'), ('buffers.toml', '.'),
            ('native/CODEC_VERSION.txt', 'native'), ('native/vendor', 'native/vendor'), *ml_data, *ml_sources],
-    hiddenimports=[],
+    hiddenimports=bluetooth_modules,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

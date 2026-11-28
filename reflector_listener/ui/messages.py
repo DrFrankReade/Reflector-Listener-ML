@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 from PIL import Image, ImageTk
 from reflector_listener.preferences import Preferences
+from . import nihon_theme as nihon
 from .timeline import MessageTimeline
 from .tooltip import ToolTip
 from .playback import PlaybackControl
@@ -98,6 +99,7 @@ class MessagesMixin:
     def _forget_message(self, message) -> None:
         """Release UI indexes when a row is evicted, merged, or discarded."""
         self._message_history.pop(message["row"], None)
+        self._sync_empty_timeline()
         picture_id = message.get("picture_id")
         pictures = getattr(self, "_picture_bubbles", {})
         if picture_id and pictures.get(picture_id, {}).get("row") is message["row"]:
@@ -260,12 +262,25 @@ class MessagesMixin:
 
     def _get_bubble_theme(self, checksum_ok: bool, is_voice: bool, outgoing: bool) -> _BubbleTheme:
         if not checksum_ok:
-            return _BubbleTheme("#ffebee", "#b71c1c", "#c62828", "#ef9a9a", 1)
+            return _BubbleTheme(nihon.TX_DARK, nihon.TEXT, nihon.TX_TEXT, nihon.TX, 1)
         if is_voice:
-            return _BubbleTheme("#ffdddd", "#282521", "#c62828", "#ef9a9a", 1)
+            return self._active_voice_theme(outgoing)
         if outgoing:
-            return _BubbleTheme("#0c6f68", "#ffffff", "#d5efeb", "#0c6f68", 0)
-        return _BubbleTheme("#fffdf9", "#282521", "#7b746b", "#d7cec3", 1)
+            return _BubbleTheme("#132e47", nihon.TEXT, nihon.SECONDARY, nihon.ACCENT_DEEP, 1)
+        return _BubbleTheme(nihon.PANEL, nihon.TEXT, nihon.SECONDARY, nihon.BORDER, 1)
+
+    def _active_voice_theme(self, outgoing: bool) -> _BubbleTheme:
+        if outgoing:
+            return _BubbleTheme(nihon.TX_DARK, nihon.TEXT, nihon.TX_TEXT, nihon.TX, 1)
+        return _BubbleTheme("#0b1d12", nihon.TEXT, nihon.RX, nihon.RX, 1)
+
+    def _sync_empty_timeline(self) -> None:
+        row = getattr(self, "_empty_timeline_row", None)
+        if row is not None and row.winfo_exists():
+            if self._message_history:
+                row.place_forget()
+            else:
+                row.place(x=0, y=0)
 
 
     def _append_chat_bubble(
@@ -312,8 +327,8 @@ class MessagesMixin:
             bubble,
             text=status,
             background=theme.background,
-            foreground="#000000" if is_voice else theme.muted,
-            font=("Segoe UI", 8),
+            foreground=theme.muted,
+            font=("Consolas", 9),
             anchor="e",
         )
         if not is_voice:
@@ -346,6 +361,7 @@ class MessagesMixin:
         if not hasattr(self, "_message_history"):
             self._message_history = {}
         self._message_history[row] = message
+        self._sync_empty_timeline()
         row.bind("<Destroy>", lambda event: self._forget_message(message) if event.widget is row else None, add="+")
         self._trim_message_history()
         return message
@@ -354,7 +370,7 @@ class MessagesMixin:
         self, party: str, theme: _BubbleTheme, *, outgoing: bool
     ) -> dict[str, Any]:
         """Attach an aligned message row and optional station badge to the timeline."""
-        row = tk.Frame(self.chat_body, background="#f3eee6")
+        row = tk.Frame(self.chat_body, background=nihon.CANVAS)
         if isinstance(self.chat_body, MessageTimeline):
             self.chat_body.add_row(row, padx=18, pady=5)
         else:
@@ -390,8 +406,8 @@ class MessagesMixin:
             header_text += f" \u2022 {voice_mode} Voice 0:00"
         header = tk.Label(
             message["bubble"], text=header_text, background=theme.background,
-            foreground="#000000" if voice_mode else theme.muted,
-            font=("Segoe UI", 9) if voice_mode else ("Bahnschrift SemiBold", 9), anchor="w",
+            foreground=theme.muted,
+            font=("Consolas", 10, "bold"), anchor="w",
         )
         header.pack(fill="x")
         header.bind("<MouseWheel>", self._on_chat_mousewheel)
@@ -412,7 +428,7 @@ class MessagesMixin:
 
     def _show_checksum_warning(self, bubble: tk.Frame, background: str) -> None:
         warning = tk.Label(
-            bubble, text="⚠️ CHECKSUM ERROR", foreground="#c62828", background=background,
+            bubble, text="⚠️ CHECKSUM ERROR", foreground=nihon.TX_TEXT, background=background,
             font=("Segoe UI", 8, "bold"), anchor="w",
         )
         warning.pack(fill="x", pady=(2, 0))

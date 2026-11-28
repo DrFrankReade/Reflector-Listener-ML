@@ -2,12 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-if '--self-test-output' in sys.argv:
-    from release_check import run
-    run(sys.argv[sys.argv.index('--self-test-output') + 1])
-    raise SystemExit(0)
-
 import json
 import math
 import os
@@ -53,6 +47,8 @@ from reflector_listener.rsms1 import RsMs1Receiver
 from reflector_listener.config import load_buffer_config
 from reflector_listener.sending import SendController, SendOperation
 from reflector_listener.preferences import Preferences
+from reflector_listener.bluetooth_ptt import BluetoothPtt
+from reflector_listener.ptt_hotkey import PttShortcut, WindowsPttHotkey
 from reflector_listener.location import coordinates, distance_text
 from reflector_listener.stations import AvatarAssignments, station_key
 from reflector_listener.ui.avatars import AvatarBadges
@@ -73,13 +69,14 @@ BUFFER_CONFIG_PATH = PROJECT_DIR / "buffers.toml"
 
 
 from reflector_listener.ui.layout import LayoutMixin
+from reflector_listener.ui.nihon_layout import NihonLayoutMixin
 from reflector_listener.ui.messages import MessagesMixin
 from reflector_listener.ui.composer import ComposerMixin
 from reflector_listener.ui.event_handlers import EventHandlersMixin
 from reflector_listener.ui.tooltip import ToolTip
 
 
-class ListenerApp(LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin):
+class ListenerApp(NihonLayoutMixin, LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin):
     """Tkinter shell around the network, decoder, and audio workers.
 
     This class orchestrates the application logic by bridging user interface
@@ -90,10 +87,7 @@ class ListenerApp(LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin)
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("D-Star Reflector Messenger")
-        self.root.minsize(860, 650)
-        self.root.geometry("1080x780")
-        self.root.configure(background="#e8e1d6")
+        self._configure_window()
 
         self._events: queue.SimpleQueue[SessionEvent] = queue.SimpleQueue()
         self._closing = False
@@ -209,6 +203,12 @@ class ListenerApp(LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin)
         )
         self._ptt_held = False
         self._ptt_timed_out = False
+        self._ptt_hotkey = None
+        self._bluetooth_ptt = None
+        self._bluetooth_startup_error = ""
+        self._ptt_owner = None
+        self._observed_ptt_holds = ()
+        self._capturing_shortcut = False
 
         self._load_host_directory()
         self._build_ui()
@@ -235,6 +235,12 @@ class ListenerApp(LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin)
             )
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._restore_hotkey()
+        try:
+            self._bluetooth_ptt = self._prepare_bluetooth_ptt(self.preferences)
+        except (OSError, ValueError) as exc:
+            self._bluetooth_startup_error = str(exc)
+            self._append_log("PTT", str(exc), "warning")
         self.root.after(50, self._drain_events)
         self._meter_timer = self.root.after(40, self._update_audio_meters)
 
@@ -410,16 +416,28 @@ class ListenerApp(LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin)
         self.session.stop_transmit(reason="microphone error")
 
     def _transmit_pcm(self, pcm: bytes) -> None:
+        owner = self._ptt_owner
+        if self._capturing_shortcut or (owner is not None and owner[0].hold is not owner[1]):
+            # Check the hold on the capture thread so release does not wait for Tk.
+            self.session.stop_transmit()
+            return
         if not self.session.transmit_pcm(pcm):
             self._events.put(SessionEvent("tx_capture_stop", "Microphone capture stopped"))
 
-    def _ptt_press(self, _event: tk.Event[Any] | None = None) -> str:
+    def _ptt_press(self, event: tk.Event[Any] | None = None) -> str:
+        if (getattr(self, "_capturing_shortcut", False) or getattr(self, "_ptt_owner", None) is not None
+                or (event is not None and self.ptt_button.instate(("disabled",)))):
+            return "break"
+        self._start_ptt(show_error=True)
+        return "break"
+
+    def _start_ptt(self, *, show_error: bool) -> None:
         if self._app_send_active:
-            return "break"
+            return
         if self._receive_blocks_transmit():
-            return "break"
+            return
         if self._ptt_held or self._ptt_timed_out:
-            return "break"
+            return
         if getattr(self, "_preview_microphone", None) is not None:
             self._configure_audio_preview("", 1.0, False)
         try:
@@ -427,22 +445,99 @@ class ListenerApp(LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin)
             self.microphone.start()
         except Exception as exc:
             self.session.stop_transmit(reason="microphone start failed")
-            messagebox.showerror("Cannot transmit", str(exc), parent=self.root)
-            return "break"
+            if show_error:
+                messagebox.showerror("Cannot transmit", str(exc), parent=self.root)
+            else:
+                self._append_log("PTT", f"Cannot transmit: {exc}", "warning")
+            return
         self._ptt_held = True
         self.ptt_button.configure(text="TRANSMITTING — release to stop")
-        return "break"
 
     def _ptt_release(self, _event: tk.Event[Any] | None = None) -> str:
+        if getattr(self, "_ptt_owner", None) is not None:
+            return ""
+        return "break" if self._end_ptt() else ""
+
+    def _end_ptt(self) -> bool:
         was_active = self._ptt_held or self._ptt_timed_out
         self._ptt_held = False
         self._ptt_timed_out = False
-        if was_active:
-            self.microphone.stop()
-            self.session.stop_transmit()
-            if hasattr(self, "ptt_button"):
-                self.ptt_button.configure(text="Hold to Talk (PTT)")
-        return "break" if was_active else ""
+        try:
+            if was_active:
+                try:
+                    self.microphone.stop()
+                finally:
+                    self.session.stop_transmit()
+                if hasattr(self, "ptt_button"):
+                    self.ptt_button.configure(text="Hold to Talk (PTT)")
+        finally:
+            self._ptt_owner = None
+        return was_active
+
+    def _current_ptt_holds(self):
+        holds = []
+        for source in (getattr(self, "_ptt_hotkey", None), getattr(self, "_bluetooth_ptt", None)):
+            if source is not None and (hold := source.hold) is not None:
+                holds.append((source, hold))
+        return tuple(holds)
+
+    def _poll_ptt_inputs(self) -> None:
+        holds = self._current_ptt_holds()
+        previous = getattr(self, "_observed_ptt_holds", ())
+        self._observed_ptt_holds = holds
+        owner = getattr(self, "_ptt_owner", None)
+        if owner is not None:
+            if owner not in holds:
+                self._end_ptt()
+            return
+        pressed = next((hold for hold in holds if hold not in previous), None)
+        if (pressed is None or self._capturing_shortcut or self.session.state is not ConnectionState.LINKED
+                or self.session.transmitting or self.ptt_button.instate(("disabled",))
+                or self._ptt_held or self._ptt_timed_out or pressed[0].hold is not pressed[1]):
+            return
+        self._ptt_owner = pressed
+        self._start_ptt(show_error=False)
+        if not self._ptt_held or pressed[0].hold is not pressed[1]:
+            self._end_ptt()
+
+    def _prepare_hotkey(self, preferences: Preferences):
+        if not preferences.ptt_hotkey_enabled:
+            return None
+        shortcut = PttShortcut.parse(preferences.ptt_hotkey)
+        if self._ptt_hotkey is not None and self._ptt_hotkey.shortcut == shortcut:
+            return self._ptt_hotkey
+        return WindowsPttHotkey(shortcut)
+
+    def _restore_hotkey(self) -> None:
+        try:
+            self._ptt_hotkey = self._prepare_hotkey(self.preferences)
+        except OSError as exc:
+            self._append_log("PTT", str(exc), "warning")
+            self.root.after_idle(lambda message=str(exc): messagebox.showwarning(
+                "PTT hotkey unavailable", message, parent=self.root))
+
+    def _prepare_bluetooth_ptt(self, preferences: Preferences):
+        if not preferences.bluetooth_ptt_enabled:
+            return None
+        if not preferences.bluetooth_ptt_address:
+            raise ValueError("Scan for and select a Bluetooth PTT device before enabling it.")
+        if self._bluetooth_ptt is not None and self._bluetooth_ptt.address == preferences.bluetooth_ptt_address:
+            return self._bluetooth_ptt
+        return BluetoothPtt(preferences.bluetooth_ptt_address)
+
+    def _set_shortcut_capture(self, active: bool) -> None:
+        if self._closing:
+            return
+        if active:
+            self._capturing_shortcut = True
+            self._end_ptt()
+            if self._ptt_hotkey is not None:
+                self._ptt_hotkey.close()
+                self._ptt_hotkey = None
+        else:
+            self._restore_hotkey()
+            self._observed_ptt_holds = self._current_ptt_holds()
+            self._capturing_shortcut = False
 
 
     def _append_log(self, prefix: str, message: str, tag: str) -> None:
@@ -530,9 +625,34 @@ class ListenerApp(LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin)
             on_save=self._apply_settings, open_logs=self._open_logs_folder, clear_logs=self._clear_log,
             on_audio_preview=self._configure_audio_preview,
             get_microphone_level=lambda: self._read_level("preview"),
+            on_shortcut_capture=self._set_shortcut_capture,
+            get_bluetooth_status=lambda: (self._bluetooth_ptt.status if self._bluetooth_ptt is not None
+                                          else self._bluetooth_startup_error),
         )
 
     def _apply_settings(self, preferences: Preferences, callsign: str, module: str, debug: bool) -> None:
+        previous = self._ptt_hotkey, self._bluetooth_ptt
+        keyboard = bluetooth = None
+        try:
+            keyboard = self._prepare_hotkey(preferences)
+            bluetooth = self._prepare_bluetooth_ptt(preferences)
+            if self._ptt_owner is not None and self._ptt_owner[0] not in (keyboard, bluetooth):
+                self._end_ptt()
+            self._apply_preferences(preferences, callsign, module, debug)
+        except BaseException:
+            for source in (keyboard, bluetooth):
+                if source is not None and source not in previous:
+                    source.close()
+            raise
+        self._ptt_hotkey, self._bluetooth_ptt = keyboard, bluetooth
+        self._bluetooth_startup_error = ""
+        if (keyboard, bluetooth) != previous:
+            self._observed_ptt_holds = self._current_ptt_holds()
+            for source in previous:
+                if source is not None and source not in (keyboard, bluetooth):
+                    source.close()
+
+    def _apply_preferences(self, preferences: Preferences, callsign: str, module: str, debug: bool) -> None:
         old = self.preferences
         if (preferences.stream_logging, preferences.max_stream_mb) != (old.stream_logging, old.max_stream_mb):
             self.stream_log.configure(preferences.stream_logging, preferences.max_stream_mb * 1_000_000)
@@ -620,6 +740,9 @@ class ListenerApp(LayoutMixin, MessagesMixin, ComposerMixin, EventHandlersMixin)
         if self._closing:
             return
         self._closing = True
+        for source in (self._ptt_hotkey, self._bluetooth_ptt):
+            if source is not None:
+                source.close()
         self._configure_audio_preview("", 1.0, False)
         if hasattr(self, "_meter_timer"):
             self.root.after_cancel(self._meter_timer)
@@ -667,4 +790,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--self-test-output":
+        from release_check import run
+        run(sys.argv[2])
+        raise SystemExit(0)
     raise SystemExit(main())

@@ -5,6 +5,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
+from . import nihon_theme as nihon
 from .seek_bar import SeekBar
 from .tooltip import ToolTip
 
@@ -31,6 +32,8 @@ class PlaybackControl:
         for widget in (header, bubble):
             widget.bind("<Button-3>", self._show_save_menu, add="+")
         header.configure(cursor="hand2", takefocus=True)
+        header.configure(highlightthickness=1, highlightcolor=nihon.ACCENT,
+                         highlightbackground=header.cget("background"))
         for event in ("<Button-1>", "<Return>", "<space>"):
             header.bind(event, self._toggle, add="+")
         self.set_header(self._header_text)
@@ -79,14 +82,17 @@ class PlaybackControl:
         parent.after(100, check)
 
     def _build_panel(self) -> None:
-        background, foreground = self._bubble.cget("background"), "#596775"
+        background = self._bubble.cget("background")
+        foreground = nihon.SECONDARY
+        accent = nihon.ACCENT
+        disabled = nihon.MUTED
         self.panel = tk.Frame(self._bubble, background=background, padx=0, pady=2)
         self.panel.columnconfigure(3, weight=1)
         button_style = dict(background=background, foreground=foreground,
-                            activebackground="#eff7f5", activeforeground=foreground,
-                            disabledforeground="#adb6b8", relief="flat", borderwidth=0,
+                            activebackground=nihon.CONTROL,
+                            activeforeground=foreground, disabledforeground=disabled, relief="flat", borderwidth=0,
                             highlightthickness=1, highlightbackground=background,
-                            highlightcolor="#3fbfa7", cursor="hand2", padx=5, pady=0)
+                            highlightcolor=accent, cursor="hand2", padx=5, pady=0)
         self.play_button = tk.Button(self.panel, text="\u25b6", font=("Segoe UI Symbol", 16),
                                      command=self._play, **button_style)
         self.play_button.grid(row=0, column=0)
@@ -95,12 +101,14 @@ class PlaybackControl:
                                      command=self._stop, **button_style)
         self.stop_button.grid(row=0, column=1, padx=(0, 4))
         ToolTip(self.stop_button, "Stop and return to the beginning")
-        label_style = dict(background=background, foreground=foreground, font=("Segoe UI", 11))
+        label_style = dict(background=background, foreground=foreground,
+                           font=nihon.MONO)
         self.elapsed = tk.Label(self.panel, text="0:00", **label_style)
         self.elapsed.grid(row=0, column=2, padx=(2, 6))
         ToolTip(self.elapsed, "Elapsed playback time")
         self.scale = SeekBar(self.panel, on_preview=self._preview, on_seek=self._seek,
-                             background=background)
+                             background=background, accent=accent, disabled=disabled,
+                             track=nihon.BORDER)
         self.scale.grid(row=0, column=3, sticky="ew")
         ToolTip(self.scale, "Seek in the recording. Arrow keys skip 5 seconds; Home/End jump to either end.")
         self.duration = tk.Label(self.panel, text="0:00", **label_style)
@@ -108,7 +116,8 @@ class PlaybackControl:
         ToolTip(self.duration, "Recording duration")
         # Only failures need a caption; recording and loading states use tooltips.
         self.error = tk.Label(self.panel, text="", background=background,
-                              foreground="#a31515", font=("Segoe UI", 9), wraplength=330)
+                              foreground=nihon.TX_TEXT,
+                              font=("Segoe UI", 9), wraplength=330)
         self.panel.bind("<Destroy>", self._destroy, add="+")
         for widget in (self.panel, *self.panel.winfo_children()):
             widget.bind("<Button-3>", self._show_save_menu, add="+")
@@ -116,6 +125,8 @@ class PlaybackControl:
     def set_header(self, text: str, **style) -> None:
         self._header_text = text
         marker = "\u25bc" if self.open else "\u25b6"
+        if "background" in style:
+            style["highlightbackground"] = style["background"]
         self.header.configure(text=f"{marker} {text}", **style)
         if self.panel is not None and "background" in style:
             background = style["background"]
